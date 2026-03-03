@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Autonomous Risk Engine</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    body {
+      font-family: Arial;
+      padding: 20px;
+      background : url("pic6.jpeg");
+      color: white;
+      text-align: center;
+    }
+
+    input {
+      margin: 5px;
+      padding: 6px;
+      border-radius: 5px;
+      border: none;
+      text-align: center;
+      width: 110px;
+    }
+    h1 {
+      font-size: 50px;
+      font-family: 'Times New Roman', serif;
+      margin-bottom: 5px;
+    }
+    h2, h3 ,h4, label {
+      font-size: 25px;
+      font-family: 'Times New Roman', serif;
+      margin-bottom: 5px;
+    }
+
+    button {
+      padding: 8px 14px;
+      margin: 10px;
+      border-radius: 6px;
+      border: none;
+      background-color: #003061;
+      color: white;
+      cursor: pointer;
+      font-weight: bold;
+    }
+
+    #results {
+      margin: 20px auto;
+      padding: 15px;
+      width: 70%;
+      background-color: rgba(255,255,255,0.1);
+      border-radius: 8px;
+    }
+
+    canvas {
+      display: block;
+      margin: 30px auto;
+      background-color: white;
+      border-radius: 8px;
+      padding: 10px;
+    }
+  </style>
+</head>
+
+<body>
+
+<h1>AIRA</h1>
+<h2><i>Monte Carlo Portfolio Risk Engine</i></h2>
+
+<label>Number of Assets:</label><br>
+<input type="number" id="nAssets" value="2"><br>
+<button onclick="generateInputs()">Generate Inputs</button>
+
+<div id="assetInputs"></div>
+
+<label>Total Investment:</label><br>
+<input type="number" id="investment" value="10000"><br>
+
+<button onclick="runSimulation()">Run Simulation</button>
+
+<h3>Results</h3>
+<div id="results"></div>
+
+<canvas id="pathChart" width="800" height="400"></canvas>
+<canvas id="metricsChart" width="800" height="400"></canvas>
+
+<script>
+
+let pathChartInstance = null;
+let metricsChartInstance = null;
+
+function generateInputs() {
+
+    const n = parseInt(document.getElementById("nAssets").value);
+    let assetDiv = document.getElementById("assetInputs");
+    assetDiv.innerHTML = "<h3>Asset Parameters</h3>";
+
+    for (let i = 0; i < n; i++) {
+        assetDiv.innerHTML += `
+            <h4>Asset ${i+1}</h4>
+            Expected Return:<br>
+            <input type="number" step="0.0001" id="mu${i}" value="0.0005"><br>
+            Volatility:<br>
+            <input type="number" step="0.0001" id="sigma${i}" value="0.02"><br>
+            Weight:<br>
+            <input type="number" step="0.01" id="weight${i}" value="${(1/n).toFixed(2)}"><br>
+        `;
+    }
+}
+
+function randomNormal() {
+    let u = 1 - Math.random();
+    let v = 1 - Math.random();
+    return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+}
+
+function cholesky(matrix) {
+    const n = matrix.length;
+    let L = Array.from({length:n}, () => Array(n).fill(0));
+
+    for (let i = 0; i < n; i++) {
+        for (let j = 0; j <= i; j++) {
+            let sum = 0;
+            for (let k = 0; k < j; k++)
+                sum += L[i][k] * L[j][k];
+
+            if (i === j)
+                L[i][j] = Math.sqrt(matrix[i][i] - sum);
+            else
+                L[i][j] = (matrix[i][j] - sum) / L[j][j];
+        }
+    }
+    return L;
+}
+
+function runSimulation() {
+
+    const n = parseInt(document.getElementById("nAssets").value);
+    const days = 252;
+    const simulations = 4000;
+    const investment = parseFloat(document.getElementById("investment").value);
+
+    let mu = [], sigma = [], weights = [];
+
+    for (let i = 0; i < n; i++) {
+        mu.push(parseFloat(document.getElementById(`mu${i}`).value));
+        sigma.push(parseFloat(document.getElementById(`sigma${i}`).value));
+        weights.push(parseFloat(document.getElementById(`weight${i}`).value));
+    }
+
+    const weightSum = weights.reduce((a,b)=>a+b,0);
+    weights = weights.map(w => w/weightSum);
+
+    // Correlation derived from volatility
+    let corr = Array.from({length:n}, () => Array(n).fill(0));
+
+    for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+            if (i === j) corr[i][j] = 1;
+            else corr[i][j] = 0.2 + 0.6 * Math.min(sigma[i], sigma[j]);
+        }
+    }
+
+    let cov = Array.from({length:n}, () => Array(n).fill(0));
+    for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+            cov[i][j] = corr[i][j] * sigma[i] * sigma[j];
+        }
+    }
+
+    const L = cholesky(cov);
+
+    let portfolioVariance = 0;
+    for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+            portfolioVariance += weights[i] * weights[j] * cov[i][j];
+        }
+    }
+    const portfolioVol = Math.sqrt(portfolioVariance);
+
+    const crashProb = Math.min(0.02, 2.5 * portfolioVol);
+    const crashImpact = -(0.1 + 2 * portfolioVol);
+
+    let finalValues = [];
+    let meanPath = Array(days).fill(0);
+
+    for (let s = 0; s < simulations; s++) {
+
+        let value = investment;
+
+        for (let d = 0; d < days; d++) {
+
+            let Z = Array.from({length:n}, () => randomNormal());
+            let correlated = Array(n).fill(0);
+
+            for (let i = 0; i < n; i++) {
+                for (let k = 0; k <= i; k++) {
+                    correlated[i] += L[i][k] * Z[k];
+                }
+            }
+
+            let dailyReturn = 0;
+            for (let i = 0; i < n; i++) {
+                dailyReturn += weights[i] * (mu[i] + correlated[i]);
+            }
+
+            if (Math.random() < crashProb) {
+                dailyReturn += crashImpact;
+            }
+
+            value *= (1 + dailyReturn);
+            meanPath[d] += value;
+        }
+
+        finalValues.push(value);
+    }
+
+    meanPath = meanPath.map(v => v/simulations);
+    finalValues.sort((a,b)=>a-b);
+
+    const expectedValue = finalValues.reduce((a,b)=>a+b,0)/simulations;
+    const returnMargin = expectedValue - investment;
+    const returnPercent = returnMargin / investment;
+
+    const varianceFinal =
+        finalValues.map(v => Math.pow(v - expectedValue, 2))
+                   .reduce((a,b)=>a+b,0)/simulations;
+
+    const riskStd = Math.sqrt(varianceFinal);
+    const riskReturnRatio = returnMargin / riskStd;
+
+    const VaR95 = finalValues[Math.floor(0.05 * simulations)];
+    const probLoss = finalValues.filter(v => v < investment).length / simulations;
+
+    document.getElementById("results").innerHTML = `
+        Portfolio Volatility: ${portfolioVol.toFixed(4)} <br>
+        Expected Final Value: ${expectedValue.toFixed(2)} <br>
+        Return Margin: ${returnMargin.toFixed(2)} <br>
+        Return %: ${(returnPercent*100).toFixed(2)}% <br>
+        Risk (Std Dev): ${riskStd.toFixed(2)} <br>
+        Risk-Return Ratio: ${riskReturnRatio.toFixed(2)} <br>
+        VaR (95%): ${VaR95.toFixed(2)} <br>
+        Probability of Loss: ${(probLoss*100).toFixed(2)}%
+    `;
+
+    if (pathChartInstance) pathChartInstance.destroy();
+    pathChartInstance = new Chart(document.getElementById("pathChart"), {
+        type: "line",
+        data: {
+            labels: Array.from({length: days}, (_,i)=>i+1),
+            datasets: [{
+                label: "Expected Portfolio Path",
+                data: meanPath,
+                borderColor: "blue",
+                fill: false
+            }]
+        }
+    });
+
+    if (metricsChartInstance) metricsChartInstance.destroy();
+    metricsChartInstance = new Chart(document.getElementById("metricsChart"), {
+        type: "bar",
+        data: {
+            labels: ["Return %","Return Margin","Risk","Risk-Return Ratio"],
+            datasets: [{
+                data: [
+                    returnPercent*100,
+                    returnMargin,
+                    riskStd,
+                    riskReturnRatio
+                ]
+            }]
+        },
+        options: {
+            plugins: { legend: { display: false } }
+        }
+    });
+}
+
+generateInputs();
+
+</script>
+</body>
+</html>
